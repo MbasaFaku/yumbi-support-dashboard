@@ -1,15 +1,48 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src https://joybyaruhanga.github.io; base-uri 'none'; form-action 'none'; object-src 'none'">
-<title>YUMBI | Support Operations</title><link rel="stylesheet" href="style.css"><script defer src="app.js"></script></head><body>
-<header><div class="brand">YUMBI<span>OPERATIONS</span></div><div>Customer support / Daily performance</div></header>
-<main><div class="hero"><div><div class="eyebrow">SERVICE PERFORMANCE</div><h1>Support operations</h1><p>See how each channel performed and what each agent handled.</p></div><button id="refresh">Refresh team figures</button></div>
-<section class="filters" aria-label="Reporting period"><label>Period<select id="period"><option value="yesterday">Yesterday</option><option value="today">Today</option><option value="last7">Last 7 days</option><option value="last30">Last 30 days</option><option value="month">This month</option><option value="custom">Custom range</option></select></label><label>From<input type="date" id="from"></label><label>To<input type="date" id="to"></label><div id="range"></div></section>
-<p class="status" id="status" role="status">Loading team figures…</p>
-<div class="cards" id="cards" aria-label="Channel performance"></div>
-<section class="panel"><div class="heading"><div><div class="eyebrow">TEAM FOLLOW-UP</div><h2>Areas to review</h2></div></div><ul id="actions"></ul></section>
-<section class="panel"><div class="heading"><div><div class="eyebrow">INDIVIDUAL CONTRIBUTIONS</div><h2>Agent activity</h2><p>One row per agent for the selected period. No combined productivity score.</p></div><div class="buttons"><a class="button secondary" download href="agent-template.csv">CSV template</a><label class="button">Import agent CSV<input id="import" type="file" accept=".csv,text/csv"></label><button class="secondary" id="clear" disabled>Clear import</button></div></div>
-<p class="privacy">Agent data stays in this browser tab. It is not uploaded or saved. Only import authorised, aggregate agent figures. Never include customer details.</p>
-<div class="agent-tools"><label>Find agent<input id="agent-search" type="search" placeholder="Search by name"></label><label>Sort by<select id="sort"><option value="agent">Agent name</option><option value="resolved">Tickets resolved</option><option value="calls">Calls answered</option><option value="chats">Chats handled</option></select></label></div><p id="importStatus" role="status">No agent report imported.</p>
-<div class="table-wrap" tabindex="0" aria-label="Agent activity table"><table><thead><tr><th scope="col">Agent</th><th scope="col">First replies</th><th scope="col">Tickets resolved</th><th scope="col">SLA breaches</th><th scope="col">Calls answered</th><th scope="col">Chats handled</th></tr></thead><tbody id="agents"></tbody></table></div>
-</section>
-<footer>Times and periods use South African Standard Time. Backlog is a current snapshot. A dash means no verified figure, not zero.</footer></main></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src https://www.yumbi.com; connect-src 'self' https://joybyaruhanga.github.io; base-uri 'none'; form-action 'none'">
+<title>YUMBI Customer Support Metrics Dashboard</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="style.css">
+<script defer src="app.js"></script>
+</head>
+<body>
+<header class="top">
+  <div><h1><img src="https://www.yumbi.com/wp-content/uploads/2023/09/Yumbi-Logo.jpg" alt="YUMBI">Customer Support Metrics Dashboard</h1><div class="sub">Showing <strong id="period-label">today</strong> · <span id="dates"></span></div></div>
+  <div class="controls"><span class="stamp"><i class="dot" id="feed-dot"></i><span id="feed">Checking feed</span></span><span class="stamp">Updated <strong id="updated">—</strong></span><button id="settings">Settings</button><button class="primary" id="refresh">Refresh</button></div>
+</header>
+<div class="filters">
+ <label for="period">Date range</label><select id="period"><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="last7">Last 7 days</option><option value="last30">Last 30 days</option><option value="month">This month</option><option value="custom">Custom…</option></select>
+ <form id="custom" hidden><input id="from" type="date" aria-label="From date" required><span>to</span><input id="to" type="date" aria-label="To date" required><button>Apply</button></form>
+ <span id="date-error" role="alert"></span>
+</div>
+<main>
+ <div id="channels" class="channels" aria-label="Support channels"></div>
+ <section class="panel contributions" aria-labelledby="agents-title">
+  <div class="panel-head"><h2 id="agents-title">Agent contributions</h2><span class="connection"><i class="dot"></i>Private reporting</span></div>
+  <div class="panel-body">
+      <div class="table-scroll"><table aria-describedby="agents-status">
+        <thead><tr><th scope="col">Agent</th><th scope="col">Euphoria · Calls answered</th><th scope="col">Live Chat · Chats handled</th><th scope="col">Zoho · Ticket contributions</th></tr></thead>
+        <tbody><tr><td colspan="4" id="agents-status" role="status">Named reporting is not connected. No agent performance records are published here.</td></tr></tbody>
+      </table></div>
+  </div>
+ </section>
+ <div id="notice" class="notice" role="status" hidden></div>
+ <p class="note">The dashboard checks for a new team snapshot every five minutes or when you press Refresh. Custom dates can go back 90 days. Backlog tiles marked <strong>now</strong> are from the most recent snapshot, not the selected period. Dates are in SAST. <span id="threshold-note"></span></p>
+</main>
+<dialog id="dialog" aria-labelledby="settings-title">
+<form id="settings-form">
+ <div class="modal-head"><h2 id="settings-title">Dashboard settings</h2><button type="button" id="close" aria-label="Close">×</button></div>
+ <div class="modal-body"><h3>Status thresholds</h3><p>Choose when each metric turns green, amber or red.</p><div class="thresholds">
+ <fieldset><legend>Answer rate (%)</legend><label>Good ≥<input id="answerGood" type="number" min="0" max="100" required></label><label>Watch ≥<input id="answerWatch" type="number" min="0" max="100" required></label></fieldset>
+ <fieldset><legend>Abandon rate (%)</legend><label>Good ≤<input id="abandonGood" type="number" min="0" max="100" required></label><label>Watch ≤<input id="abandonWatch" type="number" min="0" max="100" required></label></fieldset>
+ <fieldset><legend>CSAT (% good)</legend><label>Good ≥<input id="csatGood" type="number" min="0" max="100" required></label><label>Watch ≥<input id="csatWatch" type="number" min="0" max="100" required></label></fieldset>
+ </div><p class="tip"><strong>No credentials are stored on this page.</strong> Thresholds are saved in your browser only.</p></div>
+ <div class="modal-foot"><span id="settings-error" role="alert"></span><button type="button" id="cancel">Cancel</button><button class="primary">Save settings</button></div>
+</form>
+</dialog>
+</body>
+</html>

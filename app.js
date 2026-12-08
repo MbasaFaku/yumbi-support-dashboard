@@ -1,85 +1,100 @@
 'use strict';
-const FEED='https://joybyaruhanga.github.io/yumbi-support-dashboard/data.json';
 const $=id=>document.getElementById(id);
-const base=['date','agent_id','agent'], keys=['zoho_first_replies','zoho_resolved','zoho_sla_breaches','euphoria_answered','livechat_handled'];
-const fmt=new Intl.NumberFormat('en-ZA',{maximumFractionDigits:1});
-const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Johannesburg',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
-const shift=(s,n)=>new Date(Date.parse(s+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
-const validDate=s=>/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&shift(s,0)===s;
-const num=x=>typeof x==='number'&&Number.isFinite(x)&&x>=0?x:null;
-const ratio=(a,b)=>a!=null&&b>0?100*a/b:null;
-const show=(x,s='')=>x==null?'—':fmt.format(x)+s;
-let feed=null, rows=[], fetching=false, imported=false, feedStatus='Loading team figures…';
-function setRange(){
- const t=today(),p=$('period').value;
- for(const id of ['from','to']) $(id).readOnly=p!=='custom';
- if(p==='custom')return;
- $('from').value={today:t,yesterday:shift(t,-1),last7:shift(t,-6),last30:shift(t,-29),month:t.slice(0,7)+'-01'}[p];$('to').value=p==='yesterday'?shift(t,-1):t;
+const number=x=>typeof x==='number'&&Number.isFinite(x)&&x>=0?x:null;
+const asText=new Intl.NumberFormat('en-ZA',{maximumFractionDigits:1});
+const tz='Africa/Johannesburg';
+const dateFormat=new Intl.DateTimeFormat('en-GB',{day:'2-digit',month:'short',year:'numeric',timeZone:tz});
+const stamp=new Intl.DateTimeFormat('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',timeZone:tz});
+const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:tz,year:'numeric',month:'2-digit',day:'2-digit'}).format(Date.now());
+const day=(d,n)=>new Date(Date.parse(d+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+const localDay=t=>new Intl.DateTimeFormat('en-CA',{timeZone:tz,year:'numeric',month:'2-digit',day:'2-digit'}).format(t);
+const nice=d=>dateFormat.format(new Date(d+'T00:00:00Z'));
+const ratio=(x,y)=>x!==null&&y>0?100*x/y:null;
+const days=(source,range)=>Object.entries(source??{}).filter(([date])=>date>=range.from&&date<=range.to).map(([,value])=>value);
+const total=(rows,key)=>{const vals=rows.map(row=>number(row?.[key])).filter(x=>x!==null);return vals.length?vals.reduce((a,b)=>a+b,0):null};
+const names={today:'today',yesterday:'yesterday',last7:'last 7 days',last30:'last 30 days',month:'this month',custom:'custom range'};
+const defaults={answerGood:90,answerWatch:80,abandonGood:5,abandonWatch:10,csatGood:85,csatWatch:75};
+const prefsKey='yumbi-support-thresholds-v2';
+const validThresholds=v=>Object.keys(defaults).every(k=>number(v?.[k])!==null&&v[k]<=100)&&v.answerGood>=v.answerWatch&&v.abandonGood<=v.abandonWatch&&v.csatGood>=v.csatWatch;
+let th=defaults, snapshot, mirror=false, failure=false, busy=false, range;
+try{const saved=JSON.parse(localStorage.getItem(prefsKey));if(validThresholds(saved))th=saved}catch{}
+function node(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n}
+function preset(key,t){const from={today:t,yesterday:day(t,-1),last7:day(t,-6),last30:day(t,-29),month:t.slice(0,8)+'01'}[key];return {key,from,to:key==='yesterday'?from:t}}
+function setPreset(key){range=preset(key,today())}
+function status(metric,value){if(value===null)return '';const lower=metric==='abandon';return (lower?value<=th[metric+'Good']:value>=th[metric+'Good'])?'good':(lower?value<=th[metric+'Watch']:value>=th[metric+'Watch'])?'watch':'poor'}
+function tile(label,value,unit='',color='',now=false){
+ const box=node('div','tile');if(now)box.append(node('span','badge','now'));
+ const d=node('div','value '+(value===null?'missing':color),value===null?'—':asText.format(value));
+ if(value!==null&&unit)d.append(node('small','',unit));box.append(node('div','label',label),d);return box;
 }
-function range(){const from=$('from').value,to=$('to').value;return validDate(from)&&validDate(to)&&from<=to&&to<=today()?{from,to}:null}
-function span(s){return Object.entries(s||{}).filter(([d])=>{const r=range();return r&&d>=r.from&&d<=r.to}).map(([,v])=>v)}
-function total(rows,k){const ns=rows.map(x=>num(x?.[k])).filter(x=>x!=null);return ns.length?ns.reduce((a,b)=>a+b,0):null}
-function el(tag,s){const n=document.createElement(tag);if(s!=null)n.textContent=s;return n}
-function card(title,caption,stats){const box=el('article');box.className='card';box.append(el('h3',title),el('small',caption));const list=el('dl');for(const [label,v] of stats){const entry=el('div');entry.append(el('dt',label),el('dd',v));list.append(entry)}box.append(list);return box}
-function team(){
- const r=range(); $('range').textContent=r?r.from+(r.from===r.to?'':' to '+r.to)+' · SAST':'Enter a valid date range ending no later than today.';
- const asOf=Date.parse(feed?.generated_at);
- const incomplete=r&&Number.isFinite(asOf)&&asOf<Date.parse(shift(r.to,1)+'T00:00:00+02:00');
- $('status').textContent=feedStatus+(incomplete?' · Partial period: feed refreshed before the selected day closed.':'');
- if(!r){$('cards').replaceChildren();$('actions').replaceChildren();return;}
- const d=span(feed?.euphoria?.daily),c=span(feed?.daily).map(x=>x?.chat);
- const received=total(d,'received'),answered=total(d,'answered'),abandoned=total(d,'abandoned'), ar=ratio(answered,received),ab=ratio(abandoned,received);
- const good=total(c,'all_good'),bad=total(c,'all_bad'),ratings=good!=null&&bad!=null?good+bad:null,csat=ratio(good,ratings);
- const by=(p)=>{const g=total(c,p+'_good'),b=total(c,p+'_bad');return g!=null&&b!=null?ratio(g,g+b):null};
- const m=$('period').value==='custom'?null:feed?.zoho?.metrics?.[$('period').value];
- const backlog=(feed?.zoho?.statuses||[]).filter(x=>typeof x.label==='string').map(x=>[x.label,show(num(x.count))]);
- const days=Math.round((Date.parse(r.to)-Date.parse(r.from))/86400000)+1;
- $('cards').replaceChildren(
-  card('Euphoria','Voice · '+d.filter(x=>num(x?.received)!=null).length+' of '+days+' dates have call volume',[['Calls received',show(received)],['Answered',show(answered)],['Abandoned',show(abandoned)],['Answer rate',show(ar,'%')],['Abandon rate',show(ab,'%')]]),
-  card('LiveChat','Messaging · '+c.filter(x=>num(x?.total)!=null).length+' of '+days+' dates have chat volume',[['Chats',show(total(c,'total'))],['Overall CSAT',show(csat,'%')],['Ratings',show(ratings)],['Agent-handled',show(total(c,'agent'))],['Bot-handled',show(total(c,'bot'))],['Agent CSAT',show(by('agent'),'%')],['Bot CSAT',show(by('bot'),'%')]]),
-  card('Zoho Desk','Response and resolution by preset · backlog now',[['Avg first response',show(num(m?.first_response),' h')],['Avg resolution',show(num(m?.resolution),' h')],...backlog]));
- const actions=[];
- if(ar!=null&&ar<90)actions.push('Answer rate below 90%. Review queue coverage during peaks.');
- if(ab!=null&&ab>5)actions.push('Abandonment above 5%. Check wait times and staffing by interval.');
- if(csat!=null&&csat<85)actions.push('LiveChat CSAT below 85% ('+ratings+' ratings). Review low-rated chats and bot-to-agent handoffs.');
- if(!actions.length)actions.push(ar!=null&&ab!=null&&csat!=null?'No threshold breaches in the available figures.':'Not enough data to assess all tracked thresholds.');
- $('actions').replaceChildren(...actions.map(x=>el('li',x)));
+function rate(label,p,metric){
+ const box=node('div',status(metric,p)),row=node('div','rate-label'),bar=node('meter');
+ bar.min=0;bar.max=100;bar.value=Math.min(100,p);bar.setAttribute('aria-label',label);
+ row.append(node('span','',label),node('strong','',p.toFixed(1)+'%'));box.append(row,bar);return box;
 }
-function parse(text){
- const all=[];let row=[],field='',quoted=false,closed=false;
- function fieldDone(){row.push(field);field='';closed=false}
- function rowDone(){fieldDone();if(row.some(x=>x.trim()))all.push(row);row=[]}
- for(let i=0;i<text.length;i++){const c=text[i];if(quoted){if(c==='"'&&text[i+1]==='"'){field+='"';i++}else if(c==='"'){quoted=false;closed=true}else field+=c;continue}if(c===','){fieldDone();continue}if(c==='\n'||c==='\r'){if(c==='\r'&&text[i+1]==='\n')i++;rowDone();continue}if(closed||c==='"'&&field)throw Error('Invalid quoted CSV field.');if(c==='"')quoted=true;else field+=c}
- if(quoted)throw Error('A quoted field was not closed.');rowDone();return all;
+function panel(title,tag,cls,tiles,required,rates=[]){
+ const n=node('section','panel '+cls),head=node('div','panel-head'),body=node('div','panel-body'),grid=node('div','tiles');
+ const count=required.filter(x=>x!==null).length,tone=!count?'poor':count<required.length?'watch':'good';
+ const connection=node('span','connection');connection.append(node('i','dot '+tone),document.createTextNode(!count?'Unavailable':count<required.length?'Partial':'Connected'));
+ head.append(node('h2','',title),node('span','tag',tag),connection);grid.append(...tiles);body.append(grid);
+ if(rates.length){const r=node('div','rates');r.append(...rates);body.append(r)}n.append(head,body);return n;
 }
-function readRows(content){
- const [header,...body]=parse(content.replace(/^\uFEFF/,''));
- const expected=[...base,...keys];if(!header||header.length!==expected.length||expected.some((k,i)=>header[i].trim()!==k))throw Error('Use the exact headers in the CSV template.');
- const seen=new Set(),names=new Map();
- return body.map((a,i)=>{const line=i+2,[date,id,agent]=a.map(x=>x.trim());if(a.length!==expected.length||!validDate(date)||!id||!agent)throw Error('Row '+line+' needs a valid date, agent ID and name.');
- const k=JSON.stringify([date,id]);if(seen.has(k))throw Error('Duplicate date and agent ID at row '+line+'.');seen.add(k);
- if(names.has(id)&&names.get(id)!==agent)throw Error('Conflicting names for an agent ID at row '+line+'.');names.set(id,agent);
- const values=a.slice(3).map(x=>{const y=x.trim();if(!y)return null;if(!/^\d+$/.test(y)||!Number.isSafeInteger(Number(y)))throw Error('Invalid count at row '+line+'.');return Number(y)});return {date,id,agent,values}});
+function render(){
+ const {key,from,to}=range;
+ $('period-label').textContent=names[key];$('dates').textContent=nice(from)+(from===to?'':' – '+nice(to));
+ const eu=days(snapshot?.euphoria?.daily,range), chats=days(snapshot?.daily,range).map(x=>x?.chat);
+ const [calls,answered,abandoned]=['received','answered','abandoned'].map(k=>total(eu,k));
+ const [chat,bot,agent]=['total','bot','agent'].map(k=>total(chats,k));
+ const csat=k=>{const g=total(chats,k+'_good'),b=total(chats,k+'_bad');return g===null||b===null?null:ratio(g,g+b)};
+ const percent=(k,v)=>tile(k,v===null?null:Math.round(v),'%',status('csat',v));
+ const share=n=>ratio(n,chat)===null?'':' ('+Math.round(ratio(n,chat))+'%)';
+ const rateList=[['Answer rate',ratio(answered,calls),'answer'],['Abandon rate',ratio(abandoned,calls),'abandon']].filter(x=>x[1]!==null).map(x=>rate(...x));
+ const z=snapshot?.zoho;
+ const asOf=Date.parse(snapshot?.generated_at);
+ // Feed presets are relative to the date of the source run, not the viewer's date.
+ const sourceDay=Number.isFinite(asOf)?localDay(asOf):null;
+ const sourcePreset=sourceDay&&[key,'today','yesterday','last7','last30','month'].filter(k=>k!=='custom').find(k=>{
+  const r=preset(k,sourceDay);return r.from===from&&r.to===to;
+ });
+ const m=sourcePreset?z?.metrics?.[sourcePreset]:undefined;
+ const backlog=(Array.isArray(z?.statuses)?z.statuses:[]).filter(s=>typeof s?.label==='string').map(s=>tile(s.label,number(s.count),'','',true));
+ const [bcs,acs,all]=['bot','agent','all'].map(csat);
+ $('channels').replaceChildren(panel('Euphoria','Voice','voice',[tile('Calls received',calls),tile('Calls answered',answered),tile('Calls abandoned',abandoned)],[calls,answered,abandoned],rateList),
+ panel('Live Chat','Messaging','chat',[tile('Total chats',chat),percent('Overall CSAT',all),tile('Handled by bot',bot,share(bot)),tile('Handled by agent',agent,share(agent)),percent('Bot CSAT',bcs),percent('Agent CSAT',acs)],[chat,bot,agent,bcs,acs]),
+ panel('Zoho','Tickets','tickets',[...backlog,tile('Avg first response',number(m?.first_response),' h'),tile('Avg resolution',number(m?.resolution),' h')],[backlog.length?0:null,number(m?.first_response),number(m?.resolution)]));
+ $('feed').textContent=failure?'Refresh failed':!snapshot?'Checking feed':mirror?'Original team feed':'Direct team snapshot';
+ $('feed-dot').className='dot '+(failure?'watch':snapshot?'good':'');
+ $('updated').textContent=Number.isFinite(asOf)?stamp.format(asOf)+' SAST':'—';
+ const notices=[];
+ if(failure)notices.push(snapshot?'Refresh failed. Showing the last successful snapshot.':'Team figures could not be loaded.');
+ if(snapshot&&asOf<Date.parse(day(to,1)+'T00:00:00+02:00'))notices.push('The team snapshot was generated before the selected end date closed. Figures for that date may be incomplete.');
+ if(snapshot&&key!=='custom'&&!sourcePreset)notices.push('Zoho response and resolution averages are hidden because the snapshot’s date presets do not match the selected period.');
+ if(snapshot&&key==='custom'&&!sourcePreset)notices.push('The selected feed does not report Zoho response or resolution averages for custom ranges.');
+ if(snapshot?.history?.from>from)notices.push('Chat history starts on '+nice(snapshot.history.from)+'. Earlier dates are not included.');
+ for(const [k,label] of [['euphoria','Euphoria'],['chat','Live Chat'],['zoho','Zoho']])if(snapshot?.errors?.[k]?.length)notices.push(label+' reported partial data in this snapshot.');
+ const n=$('notice');n.hidden=!notices.length;n.replaceChildren();if(notices.length){const u=node('ul');u.append(...notices.map(s=>node('li','',s)));n.append(u)}
+ $('threshold-note').textContent='Good / watch thresholds: answers ≥ '+th.answerGood+'% / '+th.answerWatch+'%, abandons ≤ '+th.abandonGood+'% / '+th.abandonWatch+'%, CSAT ≥ '+th.csatGood+'% / '+th.csatWatch+'%.';
+ $('agents-status').textContent='Named figures for '+$('dates').textContent+' are not connected. This public page does not publish individual performance records.';
 }
-function agents(){
- const r=range(),map=new Map();
- if(r)for(const x of rows)if(x.date>=r.from&&x.date<=r.to){if(!map.has(x.id))map.set(x.id,{agent:x.agent,counts:keys.map(()=>null)});const s=map.get(x.id).counts;x.values.forEach((v,i)=>{if(v!=null)s[i]=(s[i]??0)+v})}
- const q=$('agent-search').value.trim().toLowerCase(),k={resolved:1,calls:3,chats:4}[$('sort').value];
- const list=[...map.values()].filter(x=>x.agent.toLowerCase().includes(q)).sort((a,b)=>(k==null?0:(b.counts[k]??-1)-(a.counts[k]??-1))||a.agent.localeCompare(b.agent));
- $('agents').replaceChildren(...list.map(x=>{const tr=el('tr'),name=el('th',x.agent);name.scope='row';tr.append(name,...x.counts.map(y=>el('td',show(y))));return tr}));
- if(!list.length){const tr=el('tr'),td=el('td',!imported?'Import the daily agent export to see individual contributions.':map.size?'No matching agents.':'No imported rows for the selected dates.');td.colSpan=6;tr.append(td);$('agents').append(tr)}
+async function read(url){
+ const response=await fetch(url,{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(6000)});
+ if(!response.ok)throw Error('Feed unavailable');
+ const data=await response.json();if(!data?.daily||!data?.euphoria||!data?.zoho||!Number.isFinite(Date.parse(data.generated_at)))throw Error('Invalid feed');
+ return data;
 }
 async function refresh(){
- if(fetching)return;fetching=true;$('refresh').disabled=true;$('status').textContent='Checking the existing aggregate feed…';
- try{const res=await fetch(FEED,{credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(12000)});if(!res.ok)throw Error();const next=await res.json();if(!next.daily||!next.zoho||!next.euphoria)throw Error();feed=next;
- const stamp=Date.parse(next.generated_at),s=Number.isFinite(stamp)?new Intl.DateTimeFormat('en-ZA',{timeZone:'Africa/Johannesburg',dateStyle:'medium',timeStyle:'short'}).format(stamp)+' SAST':'timestamp unavailable';
- const notes=[];if(next.errors?.euphoria?.length)notes.push('Euphoria');if(next.errors?.chat?.length)notes.push('LiveChat');if(next.errors?.zoho?.length)notes.push('Zoho Desk');
- feedStatus='Existing YUMBI aggregate feed · updated '+s+(notes.length?' · provider warnings: '+notes.join(', '):'')+(Date.now()-stamp>86400000?' · feed is more than 24 hours old':'');
- }catch{feedStatus=feed?'Refresh failed; team figures below are from the last successful load.':'Team feed unavailable. Agent imports still work in this tab.'}
- finally{fetching=false;$('refresh').disabled=false;team()}
+ if(busy)return;busy=true;$('refresh').disabled=true;$('refresh').textContent='Refreshing…';
+ try{
+  try{snapshot=await read('data.json');mirror=false}
+  catch{snapshot=await read('https://joybyaruhanga.github.io/yumbi-support-dashboard/data.json');mirror=true}
+  failure=false;
+ }catch{failure=true}
+ finally{busy=false;$('refresh').disabled=false;$('refresh').textContent='Refresh';if(range.key!=='custom')setPreset(range.key);render()}
 }
-$('period').onchange=()=>{setRange();team();agents()};for(const id of ['from','to'])$(id).onchange=()=>{team();agents()};$('refresh').onclick=refresh;
-let importRevision=0;
-$('import').onchange=async event=>{const f=event.target.files[0],version=++importRevision;if(!f)return;try{if(f.size>2e6)throw Error('File exceeds the 2 MB import limit.');const next=readRows(await f.text());if(version!==importRevision)return;rows=next;imported=true;$('clear').disabled=false;$('importStatus').textContent=fmt.format(rows.length)+' agent-day rows loaded for this tab.';agents()}catch(e){if(version===importRevision)$('importStatus').textContent='Import failed: '+e.message+(imported?' Previous import retained.':'')}finally{if(version===importRevision)event.target.value=''}};
-$('clear').onclick=()=>{++importRevision;rows=[];imported=false;$('import').value='';$('agent-search').value='';$('clear').disabled=true;$('importStatus').textContent='Agent data cleared.';agents()};$('agent-search').oninput=agents;$('sort').onchange=agents;
-setRange();team();agents();refresh();
+$('period').onchange=()=>{const key=$('period').value;$('custom').hidden=key!=='custom';$('date-error').textContent='';if(key!=='custom'){setPreset(key);render();return}
+ for(const id of ['from','to']){$(id).max=today();$(id).min=day(today(),-89);$(id).value=range[id]}};
+$('custom').onsubmit=e=>{e.preventDefault();const from=$('from').value,to=$('to').value;if(from>to){$('date-error').textContent='Start date must be before or on the end date.';return}$('date-error').textContent='';range={key:'custom',from,to};render()};
+$('settings').onclick=()=>{for(const [id,v] of Object.entries(th))$(id).value=v;$('settings-error').textContent='';$('dialog').showModal()};
+$('close').onclick=$('cancel').onclick=()=>$('dialog').close();
+$('settings-form').onsubmit=e=>{e.preventDefault();const next=Object.fromEntries(Object.keys(th).map(k=>[k,$(k).valueAsNumber]));if(!validThresholds(next)){$('settings-error').textContent='Good thresholds must be stricter than watch thresholds.';return}th=next;try{localStorage.setItem(prefsKey,JSON.stringify(th))}catch{}$('dialog').close();render()};
+$('refresh').onclick=refresh;setPreset('today');render();refresh();setInterval(refresh,300000);
